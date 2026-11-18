@@ -18,19 +18,76 @@ if [ ! -f "$SSHD_CONFIG" ] || [ ! -x "$SSHD_BIN" ]; then
     exit 1
 fi
 
-# 1. 检查当前用户公钥
+# 1. 检查目标用户
 TARGET_USER="${SUDO_USER:-root}"
-USER_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
-AUTH_KEYS="${USER_HOME}/.ssh/authorized_keys"
 
-if [ -f "$AUTH_KEYS" ]; then
-    echo "✅ 检测到 SSH 公钥文件: $AUTH_KEYS"
-else
-    echo "⚠️ 未检测到 SSH 公钥文件: $AUTH_KEYS"
+if ! id "$TARGET_USER" >/dev/null 2>&1; then
+    echo "❌ 无法识别目标用户: $TARGET_USER"
     exit 1
 fi
 
-# 2. 检查 SSH 配置片段机制
+USER_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+USER_GROUP=$(id -gn "$TARGET_USER")
+
+if [ -z "$USER_HOME" ]; then
+    echo "❌ 无法获取用户主目录"
+    exit 1
+fi
+
+# 2. 创建普通用户和 Root 的 SSH 公钥文件
+create_ssh_keys() {
+    local username="$1"
+    local user_home="$2"
+
+    local ssh_dir="${user_home}/.ssh"
+    local auth_keys="${ssh_dir}/authorized_keys"
+
+    echo "==> 检查用户 ${username} 的 SSH 公钥文件"
+
+    # SSH 目录不存在时才创建
+    if [ ! -d "$ssh_dir" ]; then
+        mkdir -p "$ssh_dir" || return 1
+        chown "$username:$(id -gn "$username")" "$ssh_dir" || return 1
+        chmod 700 "$ssh_dir" || return 1
+        echo "✅ 已创建 SSH 目录: $ssh_dir"
+    else
+        echo "ℹ️ SSH 目录已存在，不做修改: $ssh_dir"
+    fi
+
+    # 公钥文件不存在时才创建
+    if [ ! -f "$auth_keys" ]; then
+        touch "$auth_keys" || return 1
+        chown "$username:$(id -gn "$username")" "$auth_keys" || return 1
+        chmod 600 "$auth_keys" || return 1
+        echo "✅ 已创建 SSH 公钥文件: $auth_keys"
+    else
+        echo "ℹ️ SSH 公钥文件已存在，不做修改: $auth_keys"
+    fi
+
+    return 0
+}
+
+# 创建普通用户的 SSH 公钥文件
+if ! create_ssh_keys "$TARGET_USER" "$USER_HOME" "$USER_GROUP"; then
+    echo "❌ 普通用户 SSH 公钥文件创建或设置失败"
+    exit 1
+fi
+
+# 创建 Root 的 SSH 公钥文件
+ROOT_HOME=$(getent passwd root | cut -d: -f6)
+ROOT_GROUP=$(id -gn root)
+
+if [ -z "$ROOT_HOME" ]; then
+    echo "❌ 无法获取 Root 用户主目录"
+    exit 1
+fi
+
+if ! create_ssh_keys "root" "$ROOT_HOME" "$ROOT_GROUP"; then
+    echo "❌ Root SSH 公钥文件创建或设置失败"
+    exit 1
+fi
+
+# 3. 检查 SSH 配置片段机制
 if ! grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config.d/\*\.conf' "$SSHD_CONFIG"; then
     echo "❌ 未找到 SSH 配置片段 Include"
     exit 1
@@ -38,7 +95,7 @@ fi
 
 mkdir -p "$SSHD_DIR"
 
-# 3. 备份配置
+# 4. 备份配置
 BACKUP_FILE="${CUSTOM_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
 
 if [ -f "$CUSTOM_CONFIG" ]; then
@@ -50,7 +107,7 @@ fi
 
 echo "==> SSH 配置修改"
 
-# 4. 修改 SSH 端口
+# 5. 修改 SSH 端口
 CURRENT_PORT=$("$SSHD_BIN" -T | awk '$1 == "port" {print $2; exit}')
 
 if [ -z "$CURRENT_PORT" ]; then
@@ -76,7 +133,7 @@ if [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
     exit 1
 fi
 
-# 5. 是否禁用密码登录
+# 6. 是否禁用密码登录
 printf "是否禁用 SSH 密码登录? (y/N): "
 read -r DISABLE_PASSWORD
 
@@ -91,7 +148,7 @@ case "$DISABLE_PASSWORD" in
         ;;
 esac
 
-# 6. 是否开启密钥登录
+# 7. 是否开启密钥登录
 printf "是否开启 SSH 密钥登录? (Y/n): "
 read -r ENABLE_PUBKEY
 
@@ -106,7 +163,7 @@ case "$ENABLE_PUBKEY" in
         ;;
 esac
 
-# 7. 是否允许 Root 登录
+# 8. 是否允许 Root 登录
 printf "是否允许 Root 登录? (Y/n): "
 read -r ENABLE_ROOT
 
@@ -121,7 +178,7 @@ case "$ENABLE_ROOT" in
         ;;
 esac
 
-# 8. 写入 SSH 配置
+# 9. 写入 SSH 配置
 cat > "$CUSTOM_CONFIG" <<EOF
 # Custom SSH Configuration
 Port ${SSH_PORT}
@@ -132,7 +189,7 @@ EOF
 
 chmod 644 "$CUSTOM_CONFIG"
 
-# 9. 检查 SSH 配置语法
+# 10. 检查 SSH 配置语法
 echo "==> 检查 sshd 配置"
 
 if "$SSHD_BIN" -t; then
@@ -149,7 +206,7 @@ else
     exit 1
 fi
 
-# 10. 重启 SSH 服务
+# 11. 重启 SSH 服务
 echo "==> 重启 SSH 服务"
 
 if ! systemctl restart ssh; then
