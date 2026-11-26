@@ -67,6 +67,10 @@ else
     skip "~/.vimrc 已存在，跳过"
 fi
 
+# 配置 GIT
+step "配置 Git 查看日志别名 git lg"
+git config --global alias.lg "log --color --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit --all"
+
 # 安装 Fish 4
 step "安装 Fish 4.0+"
 
